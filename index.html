@@ -1,0 +1,286 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>引き落としお知らせ</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f9;color:#26354a;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+main{max-width:600px;margin:auto;padding:20px}
+header{padding:24px 0}
+h1{font-size:25px;margin:8px 0}
+h2{font-size:18px}
+small{color:#68788c}
+.card{background:white;border-radius:18px;padding:20px;margin-bottom:16px;box-shadow:0 3px 15px #00000008}
+.summary{background:#263d59;color:white}
+.total{font-size:34px;font-weight:bold;margin:12px 0}
+input,select,button{font:inherit}
+input,select{width:100%;padding:12px;border:1px solid #ccd5df;border-radius:10px;margin:6px 0 14px;background:white}
+button{border:0;border-radius:10px;padding:12px;background:#345e83;color:white;cursor:pointer}
+.primary{width:100%}
+.item{border-left:5px solid #8da9c0}
+.urgent{border-left-color:#d9534f}
+.soon{border-left-color:#e6a23c}
+.done{border-left-color:#39976b}
+.status{font-size:13px;font-weight:bold;margin:8px 0}
+.amount{font-size:24px;font-weight:bold}
+.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.secondary{background:#eaf0f6;color:#34516b}
+.delete{background:#fceaea;color:#b44444}
+.green{color:#27865d}
+.red{color:#c74747}
+footer{text-align:center;padding:20px;font-size:12px;color:#8290a0}
+</style>
+</head>
+<body>
+<main>
+<header>
+<small>IKORA LAB / 02</small>
+<h1>💳 引き落としお知らせ</h1>
+<div id="today"></div>
+</header>
+
+<div class="card summary">
+<div id="month"></div>
+<div class="total" id="total">¥0</div>
+<div id="remaining"></div>
+</div>
+
+<div class="card">
+<h2 id="formTitle">＋ 引き落とし登録</h2>
+<form id="form">
+<label>項目名</label>
+<input id="name" required placeholder="例：クレジットカード">
+<label>金額（円）</label>
+<input id="amount" type="number" min="0" step="1" required placeholder="10000">
+<label>引き落とし日</label>
+<input id="date" type="date" required>
+<label>繰り返し</label>
+<select id="repeat">
+<option value="monthly">毎月</option>
+<option value="once">今回のみ</option>
+</select>
+<button class="primary" id="save">登録する</button>
+<button type="button" id="cancel" class="secondary primary" hidden>編集をキャンセル</button>
+</form>
+</div>
+
+<h2>📅 今月の引き落とし</h2>
+<div id="list"></div>
+<h2>次月以降の登録</h2>
+<div id="future"></div>
+<footer>ikora-lab ｜ Ver.1.0<br>1％進んだ未来へ</footer>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const KEY='ikora-payment-v1';
+let data=[];
+let editing=null;
+try{
+ data=JSON.parse(localStorage.getItem(KEY)||'[]');
+ if(!Array.isArray(data)) data=[];
+}catch(e){data=[]}
+
+function persist(){
+ try{
+  localStorage.setItem(KEY,JSON.stringify(data));
+  return true;
+ }catch(e){
+  alert('端末に保存できません。ブラウザの設定を確認してください。');
+  return false;
+ }
+}
+
+function localDate(d){
+ return d.getFullYear()+'-'+
+ String(d.getMonth()+1).padStart(2,'0')+'-'+
+ String(d.getDate()).padStart(2,'0');
+}
+
+function monthKey(d){
+ return localDate(d).slice(0,7);
+}
+
+function yen(n){
+ return '¥'+Number(n).toLocaleString('ja-JP');
+}
+
+function dueDate(item,now){
+ const start=new Date(item.date+'T00:00:00');
+ if(item.repeat==='once')return start;
+ const last=new Date(now.getFullYear(),now.getMonth()+1,0).getDate();
+ return new Date(now.getFullYear(),now.getMonth(),Math.min(start.getDate(),last));
+}
+
+function daysBetween(a,b){
+ const utc=d=>Date.UTC(d.getFullYear(),d.getMonth(),d.getDate());
+ return Math.round((utc(a)-utc(b))/86400000);
+}
+
+function button(label,cls,fn){
+ const b=document.createElement('button');
+ b.textContent=label;
+ b.className=cls;
+ b.onclick=fn;
+ return b;
+}
+
+function line(parent,value,cls){
+ const d=document.createElement('div');
+ d.textContent=value;
+ if(cls)d.className=cls;
+ parent.appendChild(d);
+ return d;
+}
+
+function render(){
+ const now=new Date();
+ const mk=monthKey(now);
+ $('today').textContent=now.toLocaleDateString('ja-JP',{dateStyle:'full'});
+ $('month').textContent=(now.getMonth()+1)+'月の引き落とし合計';
+ $('list').replaceChildren();
+ $('future').replaceChildren();
+ let total=0,remaining=0;
+
+ const sorted=[...data].sort((a,b)=>dueDate(a,now)-dueDate(b,now));
+
+ sorted.forEach(item=>{
+  const due=dueDate(item,now);
+  const active=item.repeat==='monthly'
+   ? item.date.slice(0,7)<=mk
+   : item.date.slice(0,7)<=mk;
+  const current=item.repeat==='monthly'
+   ? active
+   : item.date.slice(0,7)===mk;
+  const period=item.repeat==='monthly'?mk:item.date.slice(0,7);
+  const done=!!(item.checked||{})[period];
+  const days=daysBetween(due,now);
+  const card=document.createElement('div');
+  card.className='card item';
+
+  line(card,item.name);
+  line(card,yen(item.amount),'amount');
+  line(card,(active?localDate(due):item.date)+' ／ '+(item.repeat==='monthly'?'毎月':'今回のみ'));
+
+  let status='';
+  if(!active){
+   status='登録済み・開始前';
+  }else if(done){
+   status='✓ 入金準備済み';
+   card.classList.add('done');
+  }else if(days<0){
+   status='⚠ 期日経過・引き落とし確認';
+   card.classList.add('urgent');
+  }else if(days===0){
+   status='⚠ 本日引き落とし';
+   card.classList.add('urgent');
+  }else if(days===1){
+   status='⚠ 明日引き落とし';
+   card.classList.add('urgent');
+  }else if(days<=3){
+   status='⚠ あと'+days+'日';
+   card.classList.add('soon');
+  }else{
+   status='あと'+days+'日';
+  }
+
+  line(card,status,'status '+(done?'green':active&&days<=1?'red':''));
+
+  if(current){
+   total+=Number(item.amount);
+   if(!done)remaining+=Number(item.amount);
+  }
+
+  const actions=document.createElement('div');
+  actions.className='actions';
+
+  if(active){
+   actions.appendChild(button(done?'準備を取り消す':'✓ 入金準備済み',done?'secondary':'',()=>{
+    item.checked=item.checked||{};
+    item.checked[period]=!done;
+    persist();
+    render();
+   }));
+  }
+
+  actions.appendChild(button('編集','secondary',()=>{
+   editing=item.id;
+   $('name').value=item.name;
+   $('amount').value=item.amount;
+   $('date').value=item.date;
+   $('repeat').value=item.repeat;
+   $('formTitle').textContent='引き落とし内容を編集';
+   $('save').textContent='変更を保存';
+   $('cancel').hidden=false;
+   $('form').scrollIntoView({behavior:'smooth'});
+  }));
+
+  actions.appendChild(button('削除','delete',()=>{
+   if(confirm(item.name+'を削除しますか？')){
+    data=data.filter(x=>x.id!==item.id);
+    if(editing===item.id)resetForm();
+    persist();
+    render();
+   }
+  }));
+
+  card.appendChild(actions);
+  (active?$('list'):$('future')).appendChild(card);
+ });
+
+ $('total').textContent=yen(total);
+ $('remaining').textContent='入金準備がまだの金額：'+yen(remaining);
+
+ if(!$('list').children.length)
+  line($('list'),'登録された引き落としはありません。');
+ if(!$('future').children.length)
+  line($('future'),'次月以降の登録はありません。');
+}
+
+function resetForm(){
+ editing=null;
+ $('form').reset();
+ $('date').value=localDate(new Date());
+ $('formTitle').textContent='＋ 引き落とし登録';
+ $('save').textContent='登録する';
+ $('cancel').hidden=true;
+}
+
+$('form').addEventListener('submit',e=>{
+ e.preventDefault();
+ const name=$('name').value.trim();
+ const amount=Number($('amount').value);
+ const date=$('date').value;
+ const repeat=$('repeat').value;
+ if(!name||!date||!Number.isFinite(amount)||amount<0)return;
+
+ const old=data.find(x=>x.id===editing);
+ const item={
+  id:old?old.id:Date.now()+'-'+Math.random().toString(36).slice(2),
+  name,amount,date,repeat,
+  checked:old&&old.date===date&&old.amount===amount&&old.repeat===repeat?old.checked||{}:{}
+ };
+
+ if(old)data=data.map(x=>x.id===editing?item:x);
+ else data.push(item);
+
+ persist();
+ resetForm();
+ render();
+});
+
+$('cancel').onclick=resetForm;
+resetForm();
+render();
+window.addEventListener('pageshow',render);
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden)render();
+});
+setInterval(render,60000);
+</script>
+</body>
+</html>
